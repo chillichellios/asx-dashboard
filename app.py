@@ -1,9 +1,11 @@
 import html
 import json
 import re
+import textwrap
 import xml.etree.ElementTree as ET
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, time as dt_time, timezone
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -15,7 +17,7 @@ import streamlit.components.v1 as components
 import yfinance as yf
 
 # ---------------------------------------------------------------------------
-# Page Config & Theme-Safe CSS
+# Page Config & Safe HTML Renderer
 # ---------------------------------------------------------------------------
 st.set_page_config(
     page_title="ASX Strategy & Scanner",
@@ -24,30 +26,45 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-st.markdown(
+
+def render_html(markup: str) -> None:
+    """Dedent and strip leading whitespace per line so Markdown never turns HTML into a code block."""
+    cleaned = "\n".join(
+        line.lstrip() for line in textwrap.dedent(markup).splitlines() if line.strip()
+    )
+    st.markdown(cleaned, unsafe_allow_html=True)
+
+
+render_html(
     """
 <style>
+.block-container {
+    max-width: 1120px;
+    padding-top: 1.3rem;
+    padding-bottom: 2.5rem;
+}
 .asx-card {
-    background: rgba(128, 128, 128, 0.08);
-    border: 1px solid rgba(128, 128, 128, 0.22);
+    background: rgba(128, 128, 128, 0.07);
+    border: 1px solid rgba(128, 128, 128, 0.20);
     border-radius: 12px;
-    padding: 14px 16px;
-    margin-bottom: 12px;
+    padding: 13px 15px;
+    margin-bottom: 10px;
 }
 .asx-badge {
     display: inline-block;
-    padding: 2px 9px;
+    padding: 2px 8px;
     border-radius: 999px;
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     font-weight: 600;
-    margin-right: 6px;
+    margin-right: 5px;
     margin-bottom: 4px;
 }
-.badge-bull { background: rgba(34, 197, 94, 0.18); color: #22c55e; border: 1px solid rgba(34, 197, 94, 0.45); }
-.badge-bear { background: rgba(239, 68, 68, 0.18); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.45); }
-.badge-neut { background: rgba(234, 179, 8, 0.18); color: #eab308; border: 1px solid rgba(234, 179, 8, 0.45); }
-.badge-info { background: rgba(59, 130, 246, 0.18); color: #3b82f6; border: 1px solid rgba(59, 130, 246, 0.45); }
-.badge-src  { background: rgba(168, 85, 247, 0.16); color: #a855f7; border: 1px solid rgba(168, 85, 247, 0.40); }
+.badge-bull { background: rgba(34, 197, 94, 0.16); color: #22c55e; border: 1px solid rgba(34, 197, 94, 0.42); }
+.badge-bear { background: rgba(239, 68, 68, 0.16); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.42); }
+.badge-neut { background: rgba(234, 179, 8, 0.16); color: #eab308; border: 1px solid rgba(234, 179, 8, 0.42); }
+.badge-info { background: rgba(59, 130, 246, 0.16); color: #3b82f6; border: 1px solid rgba(59, 130, 246, 0.42); }
+.badge-src  { background: rgba(168, 85, 247, 0.15); color: #a855f7; border: 1px solid rgba(168, 85, 247, 0.38); }
+.badge-warn { background: rgba(249, 115, 22, 0.16); color: #f97316; border: 1px solid rgba(249, 115, 22, 0.42); }
 .range-bar-bg {
     width: 100%;
     height: 10px;
@@ -75,9 +92,55 @@ st.markdown(
     font-size: 0.82rem;
     opacity: 0.78;
 }
+.tv-open-link {
+    display: inline-block;
+    margin-top: 2px;
+    margin-bottom: 10px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+.card-header-flex {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+@media (max-width: 768px) {
+    .block-container {
+        padding-left: 0.75rem !important;
+        padding-right: 0.75rem !important;
+        padding-top: 0.9rem !important;
+    }
+    h1 { font-size: 1.5rem !important; }
+    h2, h3 { font-size: 1.12rem !important; }
+    .asx-card {
+        padding: 10px 12px;
+        border-radius: 10px;
+    }
+    .asx-badge {
+        font-size: 0.72rem;
+        padding: 1px 7px;
+    }
+    [data-testid="stMetricValue"] {
+        font-size: 1.22rem !important;
+    }
+    [data-testid="stExpander"] summary p {
+        font-size: 0.86rem !important;
+        line-height: 1.35 !important;
+    }
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 4px;
+    }
+    .stTabs [data-baseweb="tab"] {
+        padding-left: 10px;
+        padding-right: 10px;
+        font-size: 0.85rem;
+    }
+}
 </style>
-""",
-    unsafe_allow_html=True,
+"""
 )
 
 # ---------------------------------------------------------------------------
@@ -120,8 +183,10 @@ REPUTABLE_OUTLETS = [
 ]
 
 HTTP_HEADERS = {
-    "User-Agent": "ASXStrategyScanner/2.1 (Educational Streamlit Dashboard; +https://github.com/chillichellios/asx-dashboard)"
+    "User-Agent": "ASXStrategyScanner/2.3 (Educational Streamlit Dashboard; +https://github.com/chillichellios/asx-dashboard)"
 }
+
+LOW_LIQ_THRESHOLD_AUD = 200_000.0
 
 TICKER_STOPWORDS = {
     "THE", "AND", "FOR", "ARE", "BUT", "NOT", "YOU", "ALL", "CAN", "HER", "WAS",
@@ -142,8 +207,31 @@ TICKER_STOPWORDS = {
 
 
 # ---------------------------------------------------------------------------
-# Helpers: Ticker Normalization, TradingView Embed & Technical Indicators
+# Helpers: Market Status, Formatting, Ticker Normalization & Indicators
 # ---------------------------------------------------------------------------
+def get_asx_market_status() -> tuple:
+    """Return (is_open, badge_label, sydney_time_str) for ASX normal trading hours (10:00-16:10 Mon-Fri Sydney)."""
+    try:
+        now_syd = datetime.now(ZoneInfo("Australia/Sydney"))
+        is_weekday = now_syd.weekday() < 5
+        in_hours = dt_time(10, 0) <= now_syd.time() <= dt_time(16, 10)
+        is_open = is_weekday and in_hours
+        tz_abbr = now_syd.tzname() or "AEST"
+        return is_open, ("ASX Open" if is_open else "ASX Closed"), now_syd.strftime(f"%a %H:%M {tz_abbr}")
+    except Exception:
+        return False, "ASX Status N/A", ""
+
+
+def format_aud_turnover(val: float) -> str:
+    if pd.isna(val) or val <= 0:
+        return "N/A"
+    if val >= 1_000_000:
+        return f"A${val / 1_000_000:.1f}M/d"
+    if val >= 1_000:
+        return f"A${val / 1_000:.0f}k/d"
+    return f"A${val:.0f}/d"
+
+
 def normalize_asx_ticker(raw: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9.]", "", (raw or "").strip().upper())
     if not cleaned:
@@ -160,10 +248,19 @@ def to_tradingview_symbol(ticker: str) -> str:
     return clean
 
 
-def render_tradingview_widget(ticker: str, interval: str = "D", height: int = 530) -> None:
+def render_tradingview_widget(
+    ticker: str,
+    interval: str = "D",
+    study_preset: str = "Clean Price + MAs",
+    height: int = 470,
+) -> None:
     tv_symbol = to_tradingview_symbol(ticker)
+    studies = ["STD;SMA"] if study_preset == "Clean Price + MAs" else ["STD;SMA", "STD;RSI"]
+
     widget_config = {
-        "autosize": True,
+        "autosize": False,
+        "width": "100%",
+        "height": height,
         "symbol": tv_symbol,
         "interval": interval,
         "timezone": "Australia/Sydney",
@@ -172,26 +269,32 @@ def render_tradingview_widget(ticker: str, interval: str = "D", height: int = 53
         "locale": "en",
         "enable_publishing": False,
         "allow_symbol_change": True,
+        "hide_side_toolbar": True,
+        "hide_legend": False,
+        "withdateranges": True,
         "calendar": False,
         "hide_volume": False,
-        "studies": ["STD;SMA", "STD;RSI", "STD;MACD"],
+        "studies": studies,
         "support_host": "https://www.tradingview.com",
     }
     config_json = json.dumps(widget_config)
     tv_html = f"""
-    <div class="tradingview-widget-container" style="height:{height}px;width:100%;">
-      <div class="tradingview-widget-container__widget" style="height:calc(100% - 24px);width:100%;"></div>
-      <div class="tradingview-widget-copyright" style="font-size:11px;opacity:0.7;text-align:right;margin-top:4px;">
-        <a href="https://www.tradingview.com/symbols/{html.escape(tv_symbol.replace(':', '-'))}/" rel="noopener nofollow" target="_blank" style="color:#60a5fa;text-decoration:none;">
-          Track {html.escape(tv_symbol)} on TradingView ↗
-        </a>
-      </div>
-      <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
-      {config_json}
-      </script>
-    </div>
-    """
-    components.html(tv_html, height=height + 10)
+<div style="width:100%; height:{height}px; min-height:440px; overflow:hidden; border-radius:10px;">
+<div class="tradingview-widget-container" style="width:100%; height:{height}px;">
+<div class="tradingview-widget-container__widget" style="width:100%; height:{height}px;"></div>
+<script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
+{config_json}
+</script>
+</div>
+</div>
+"""
+    components.html(tv_html, height=height + 20, scrolling=False)
+
+    encoded_sym = requests.utils.quote(tv_symbol, safe="")
+    render_html(
+        f'<a class="tv-open-link" href="https://www.tradingview.com/chart/?symbol={encoded_sym}" '
+        f'target="_blank" rel="noopener noreferrer">Open full {html.escape(tv_symbol)} chart on TradingView ↗</a>'
+    )
 
 
 def _styler_map(styler, func, subset=None):
@@ -232,6 +335,8 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     d["BB_Width"] = (d["BB_Upper"] - d["BB_Lower"]) / d["BB_Mid"].replace(0, np.nan)
 
     d["OBV"] = (np.sign(close.diff()).fillna(0) * vol).cumsum()
+    d["Turnover"] = close * vol
+    d["AvgTurnover20"] = d["Turnover"].rolling(20).mean()
 
     prev_close = close.shift(1)
     tr = pd.concat(
@@ -242,8 +347,63 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     return d
 
 
+def _clean_ohlcv_df(df: pd.DataFrame) -> pd.DataFrame:
+    if df is None or df.empty:
+        return pd.DataFrame()
+    if isinstance(df.columns, pd.MultiIndex):
+        df = df.copy()
+        df.columns = df.columns.get_level_values(0)
+    needed = {"Open", "High", "Low", "Close", "Volume"}
+    if not needed.issubset(set(df.columns)):
+        return pd.DataFrame()
+    cleaned = df.dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    if cleaned.empty:
+        return pd.DataFrame()
+    return add_indicators(cleaned)
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
-def load_data(ticker: str, period: str = "1y", interval: str = "1d") -> pd.DataFrame:
+def load_batch_data(tickers: tuple, period: str = "5y") -> dict:
+    """Download multiple tickers in one threaded batch call; returns {ticker: indicator_df}."""
+    result = {}
+    ticker_list = [t for t in tickers if t]
+    if not ticker_list:
+        return result
+    try:
+        raw = yf.download(
+            ticker_list,
+            period=period,
+            group_by="ticker",
+            threads=True,
+            auto_adjust=True,
+            progress=False,
+        )
+        if raw is None or raw.empty:
+            return result
+
+        if len(ticker_list) == 1:
+            t = ticker_list[0]
+            sub = raw[t] if isinstance(raw.columns, pd.MultiIndex) and t in raw.columns.get_level_values(0) else raw
+            cleaned = _clean_ohlcv_df(sub)
+            if not cleaned.empty:
+                result[t] = cleaned
+            return result
+
+        if isinstance(raw.columns, pd.MultiIndex):
+            lvl0 = set(raw.columns.get_level_values(0))
+            for t in ticker_list:
+                if t in lvl0:
+                    cleaned = _clean_ohlcv_df(raw[t])
+                    if not cleaned.empty:
+                        result[t] = cleaned
+    except Exception:
+        pass
+    return result
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def load_data(ticker: str, period: str = "5y", interval: str = "1d") -> pd.DataFrame:
+    """Single-ticker fetch for custom .AX symbols, deep-dive, or backtester."""
     try:
         try:
             df = yf.download(
@@ -262,17 +422,7 @@ def load_data(ticker: str, period: str = "1y", interval: str = "1d") -> pd.DataF
                 auto_adjust=True,
                 progress=False,
             )
-        if df is None or df.empty:
-            return pd.DataFrame()
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-        needed = {"Open", "High", "Low", "Close", "Volume"}
-        if not needed.issubset(set(df.columns)):
-            return pd.DataFrame()
-        df = df.dropna(subset=["Open", "High", "Low", "Close"]).copy()
-        if df.empty:
-            return pd.DataFrame()
-        return add_indicators(df)
+        return _clean_ohlcv_df(df)
     except Exception:
         return pd.DataFrame()
 
@@ -359,11 +509,11 @@ def compute_timeframe_signals(df: pd.DataFrame) -> dict:
     if pd.notna(bb_up) and pd.notna(bb_lo) and (bb_up - bb_lo) > 0:
         pct_b = (close - bb_lo) / (bb_up - bb_lo)
         if pct_b >= 0.85:
-            bb_pos = f"Upper Band ({pct_b*100:.0f}%)"
+            bb_pos = f"Upper Band ({pct_b * 100:.0f}%)"
         elif pct_b <= 0.15:
-            bb_pos = f"Lower Band ({pct_b*100:.0f}%)"
+            bb_pos = f"Lower Band ({pct_b * 100:.0f}%)"
         else:
-            bb_pos = f"Mid Channel ({pct_b*100:.0f}%)"
+            bb_pos = f"Mid Channel ({pct_b * 100:.0f}%)"
     else:
         bb_pos = "N/A"
 
@@ -417,14 +567,19 @@ def score_hail_mary(df: pd.DataFrame):
     return len(signals), signals
 
 
-def badge_html(label: str) -> str:
-    low = (label or "").lower()
-    if "bull" in low:
-        cls = "badge-bull"
-    elif "bear" in low:
-        cls = "badge-bear"
+def badge_html(label: str, variant: str = "") -> str:
+    if variant:
+        cls = variant
     else:
-        cls = "badge-neut"
+        low = (label or "").lower()
+        if "bull" in low or "open" in low:
+            cls = "badge-bull"
+        elif "bear" in low or "closed" in low:
+            cls = "badge-bear"
+        elif "low liq" in low:
+            cls = "badge-warn"
+        else:
+            cls = "badge-neut"
     return f'<span class="asx-badge {cls}">{html.escape(label)}</span>'
 
 
@@ -722,163 +877,556 @@ def build_pa_scenarios(df: pd.DataFrame, horizon_days: int = 60) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Header
+# Reusable Deep-Dive Renderer (Shared by Tab 1 Expanders & Tab 2)
 # ---------------------------------------------------------------------------
-st.title("📈 ASX Strategy, Scanner & Research Hub")
+def render_ticker_deep_dive(ticker: str, key_prefix: str, prefetched_5y: pd.DataFrame = None) -> None:
+    safe_tk = re.sub(r"[^A-Za-z0-9_]", "_", ticker)
+    kp = f"{key_prefix}_{safe_tk}"
+    short_code = ticker.replace(".AX", "")
+
+    df_5y = prefetched_5y if (prefetched_5y is not None and not prefetched_5y.empty) else load_data(ticker, period="5y")
+    if df_5y.empty:
+        st.error(f"Could not load market data for `{ticker}`. Check the ticker symbol and try again.")
+        return
+
+    df_weekly_5y = resample_weekly(df_5y)
+    daily_sig = compute_timeframe_signals(df_5y)
+    weekly_sig = compute_timeframe_signals(df_weekly_5y)
+
+    sub_chart, sub_news, sub_hist, sub_pa = st.tabs(
+        [
+            "🕯️ Chart & Signals",
+            "🗞️ News & Intel",
+            "📅 Historical",
+            "🔮 PA Scenarios",
+        ]
+    )
+
+    # ---- Sub-Tab 1: Chart & Daily/Weekly Signals ----
+    with sub_chart:
+        c1, c2, c3 = st.columns([1.8, 1.1, 1.3])
+        chart_engine = c1.radio(
+            "Chart Engine",
+            ["TradingView Live Chart", "Python Technical Chart"],
+            horizontal=True,
+            key=f"{kp}_engine",
+        )
+        candle_freq = c2.radio(
+            "Interval",
+            ["Daily", "Weekly"],
+            horizontal=True,
+            key=f"{kp}_freq",
+        )
+
+        if chart_engine == "TradingView Live Chart":
+            tv_preset = c3.selectbox(
+                "Indicators",
+                ["Clean Price + MAs", "Price + RSI"],
+                index=0,
+                key=f"{kp}_tv_preset",
+            )
+            tv_interval = "D" if candle_freq == "Daily" else "W"
+            render_tradingview_widget(
+                ticker,
+                interval=tv_interval,
+                study_preset=tv_preset,
+                height=470,
+            )
+        else:
+            tf_choice = c3.selectbox(
+                "Timeframe",
+                ["3mo", "6mo", "1y", "3y", "5y"],
+                index=2,
+                key=f"{kp}_tf",
+            )
+            show_bb = st.checkbox("Show Bollinger Bands", value=True, key=f"{kp}_bb")
+
+            tf_days = {"3mo": 65, "6mo": 130, "1y": 252, "3y": 756, "5y": 1260}[tf_choice]
+            plot_src = df_5y.tail(tf_days) if candle_freq == "Daily" else df_weekly_5y.tail(max(13, tf_days // 5))
+
+            fig = make_subplots(
+                rows=2,
+                cols=1,
+                shared_xaxes=True,
+                vertical_spacing=0.04,
+                row_heights=[0.76, 0.24],
+            )
+            fig.add_trace(
+                go.Candlestick(
+                    x=plot_src.index,
+                    open=plot_src["Open"],
+                    high=plot_src["High"],
+                    low=plot_src["Low"],
+                    close=plot_src["Close"],
+                    name=ticker,
+                ),
+                row=1,
+                col=1,
+            )
+            for col_name, color in [("SMA20", "#3b82f6"), ("SMA50", "#f59e0b"), ("SMA200", "#a855f7")]:
+                if col_name in plot_src.columns and plot_src[col_name].notna().any():
+                    fig.add_trace(
+                        go.Scatter(
+                            x=plot_src.index,
+                            y=plot_src[col_name],
+                            name=col_name,
+                            line=dict(width=1.5, color=color),
+                        ),
+                        row=1,
+                        col=1,
+                    )
+            if show_bb and "BB_Upper" in plot_src.columns:
+                fig.add_trace(
+                    go.Scatter(
+                        x=plot_src.index,
+                        y=plot_src["BB_Upper"],
+                        name="BB Upper",
+                        line=dict(width=1, dash="dot", color="rgba(148,163,184,0.7)"),
+                    ),
+                    row=1,
+                    col=1,
+                )
+                fig.add_trace(
+                    go.Scatter(
+                        x=plot_src.index,
+                        y=plot_src["BB_Lower"],
+                        name="BB Lower",
+                        line=dict(width=1, dash="dot", color="rgba(148,163,184,0.7)"),
+                        fill="tonexty",
+                        fillcolor="rgba(148,163,184,0.08)",
+                    ),
+                    row=1,
+                    col=1,
+                )
+
+            vol_colors = np.where(
+                plot_src["Close"] >= plot_src["Open"],
+                "rgba(34,197,94,0.55)",
+                "rgba(239,68,68,0.55)",
+            )
+            fig.add_trace(
+                go.Bar(x=plot_src.index, y=plot_src["Volume"], name="Volume", marker_color=vol_colors),
+                row=2,
+                col=1,
+            )
+            fig.update_layout(
+                height=470,
+                xaxis_rangeslider_visible=False,
+                margin=dict(l=8, r=8, t=20, b=8),
+                legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
+                yaxis_title="Price ($ AUD)",
+                yaxis2_title="Vol",
+            )
+            st.plotly_chart(fig, use_container_width=True, key=f"{kp}_plotly_main")
+
+        # Side-by-side Daily vs Weekly Signal Dashboard
+        d_col, w_col = st.columns(2)
+        for col_box, title_tf, sig in [(d_col, "Daily Signals", daily_sig), (w_col, "Weekly Signals", weekly_sig)]:
+            with col_box:
+                sma20_s = f"${sig['sma20']:.2f}" if pd.notna(sig["sma20"]) else "N/A"
+                sma50_s = f"${sig['sma50']:.2f}" if pd.notna(sig["sma50"]) else "N/A"
+                sma200_s = f"${sig['sma200']:.2f}" if pd.notna(sig["sma200"]) else "N/A"
+                rsi_s = f"{sig['rsi']:.1f}" if pd.notna(sig["rsi"]) else "N/A"
+                macd_s = f"{sig['macd']:.3f} / {sig['macd_sig']:.3f}" if pd.notna(sig["macd"]) else "N/A"
+                reasons_html = " · ".join(html.escape(r) for r in sig["reasons"][:4])
+                render_html(
+                    f"""
+                    <div class="asx-card">
+                        <div class="card-header-flex">
+                            <span style="font-size:1.0rem;font-weight:700;">{html.escape(title_tf)}</span>
+                            <span>{badge_html(sig['label'])}</span>
+                        </div>
+                        <div style="margin-top:6px;font-size:0.88rem;">
+                            <b>SMAs (20/50/200):</b> {sma20_s} / {sma50_s} / {sma200_s}<br/>
+                            <b>RSI-14:</b> {rsi_s} &nbsp;|&nbsp; <b>MACD:</b> {macd_s}<br/>
+                            <b>BB:</b> {html.escape(sig['bb_pos'])} &nbsp;|&nbsp; <b>OBV:</b> {html.escape(sig['obv_trend'])}
+                        </div>
+                        <div class="small-muted" style="margin-top:5px;">{reasons_html}</div>
+                    </div>
+                    """
+                )
+
+    # ---- Sub-Tab 2: News & Recent Intel + ASX Announcements ----
+    with sub_news:
+        asx_code_url = f"https://www.asx.com.au/markets/company/{requests.utils.quote(short_code.upper(), safe='')}"
+        render_html(
+            f"""
+            <div class="asx-card">
+                <div class="card-header-flex">
+                    <span><b>Official ASX Filings &amp; Price-Sensitive Announcements</b></span>
+                    <a href="{html.escape(asx_code_url)}" target="_blank" rel="noopener noreferrer" style="font-weight:600;text-decoration:none;">
+                        Open {html.escape(short_code)} on ASX.com.au ↗
+                    </a>
+                </div>
+            </div>
+            """
+        )
+
+        with st.spinner(f"Fetching headlines for {ticker}..."):
+            news_items = fetch_ticker_news(ticker)
+        if news_items:
+            st.caption("Prioritising reputable outlets (AFR, ABC, Reuters, Bloomberg, SMH, Market Index, Yahoo Finance, Guardian).")
+            for item in news_items:
+                date_str = f" · {item['date']}" if item["date"] else ""
+                render_html(
+                    f"""
+                    <div class="asx-card">
+                        <span class="asx-badge badge-src">{html.escape(item['source'])}</span>
+                        <span class="small-muted">{html.escape(date_str)}</span>
+                        <div style="margin-top:5px;font-size:0.96rem;font-weight:600;">
+                            <a href="{html.escape(item['link'])}" target="_blank" rel="noopener noreferrer">{html.escape(item['title'])}</a>
+                        </div>
+                    </div>
+                    """
+                )
+        else:
+            st.info(
+                f"No live headlines returned right now. Browse directly on "
+                f"[ASX Announcements]({asx_code_url}), "
+                f"[Google News AU](https://news.google.com/search?q={requests.utils.quote(short_code)}+ASX&hl=en-AU&gl=AU&ceid=AU:en), or "
+                f"[Market Index](https://www.marketindex.com.au/asx/{requests.utils.quote(short_code.lower())})."
+            )
+
+    # ---- Sub-Tab 3: Historical Trends ----
+    with sub_hist:
+        close_s = df_5y["Close"]
+        last_px = float(close_s.iloc[-1])
+
+        def _ret_over(days: int):
+            if len(close_s) <= days:
+                return np.nan
+            return (last_px / float(close_s.iloc[-1 - days]) - 1.0) * 100.0
+
+        ytd_slice = close_s[close_s.index.year == close_s.index[-1].year]
+        ytd_ret = (last_px / float(ytd_slice.iloc[0]) - 1.0) * 100.0 if len(ytd_slice) > 1 else np.nan
+
+        perf_df = pd.DataFrame(
+            [
+                {
+                    "1W": _ret_over(5),
+                    "1M": _ret_over(21),
+                    "3M": _ret_over(63),
+                    "6M": _ret_over(126),
+                    "1Y": _ret_over(252),
+                    "YTD": ytd_ret,
+                }
+            ]
+        )
+        perf_styler = _styler_map(
+            perf_df.style,
+            lambda v: "color:#22c55e;font-weight:600;" if pd.notna(v) and v > 0 else ("color:#ef4444;font-weight:600;" if pd.notna(v) and v < 0 else ""),
+        )
+        st.dataframe(perf_styler.format("{:+.1f}%", na_rep="-"), use_container_width=True, hide_index=True)
+
+        df_1y = df_5y.tail(252)
+        hi_52 = float(df_1y["High"].max())
+        lo_52 = float(df_1y["Low"].min())
+        pos_52 = float(np.clip(((last_px - lo_52) / (hi_52 - lo_52) * 100.0) if hi_52 > lo_52 else 50.0, 0.0, 100.0))
+
+        rets_1y = df_1y["Close"].pct_change().dropna()
+        ann_vol = float(rets_1y.std() * np.sqrt(252) * 100.0) if not rets_1y.empty else np.nan
+        max_dd_1y = float(((df_1y["Close"] / df_1y["Close"].cummax()) - 1.0).min() * 100.0)
+        avg_vol_20 = float(df_1y["Volume"].tail(20).mean())
+        cur_vol = float(df_1y["Volume"].iloc[-1])
+        vol_ratio = (cur_vol / avg_vol_20) if avg_vol_20 > 0 else np.nan
+        avg_turn_20 = float(df_1y["AvgTurnover20"].iloc[-1]) if pd.notna(df_1y["AvgTurnover20"].iloc[-1]) else np.nan
+
+        render_html(
+            f"""
+            <div class="asx-card">
+                <div class="card-header-flex" style="font-size:0.86rem;">
+                    <span>52W Low: <b>${lo_52:.2f}</b></span>
+                    <span>Now: <b>${last_px:.2f}</b> ({pos_52:.0f}%)</span>
+                    <span>52W High: <b>${hi_52:.2f}</b></span>
+                </div>
+                <div class="range-bar-bg">
+                    <div class="range-bar-fill" style="width:100%;"></div>
+                    <div class="range-marker" style="left:{pos_52:.1f}%;"></div>
+                </div>
+            </div>
+            """
+        )
+
+        r1, r2, r3, r4 = st.columns(4)
+        r1.metric("1Y Volatility", f"{ann_vol:.1f}%" if pd.notna(ann_vol) else "N/A")
+        r2.metric("1Y Max DD", f"{max_dd_1y:.1f}%")
+        r3.metric("Vol vs 20D", f"{vol_ratio:.2f}x" if pd.notna(vol_ratio) else "N/A", f"{cur_vol:,.0f}")
+        r4.metric("20D Avg Turnover", format_aud_turnover(avg_turn_20))
+
+        try:
+            monthly = df_5y["Close"].resample("ME").last().pct_change().dropna().tail(18) * 100.0
+        except ValueError:
+            monthly = df_5y["Close"].resample("M").last().pct_change().dropna().tail(18) * 100.0
+
+        if not monthly.empty:
+            m_colors = ["#22c55e" if v >= 0 else "#ef4444" for v in monthly.values]
+            m_fig = go.Figure(
+                go.Bar(
+                    x=[d.strftime("%b %y") for d in monthly.index],
+                    y=monthly.values,
+                    marker_color=m_colors,
+                    text=[f"{v:+.1f}%" for v in monthly.values],
+                    textposition="outside",
+                )
+            )
+            m_fig.update_layout(height=300, margin=dict(l=8, r=8, t=18, b=8), yaxis_title="Monthly %")
+            st.plotly_chart(m_fig, use_container_width=True, key=f"{kp}_monthly")
+
+    # ---- Sub-Tab 4: Future PA Scenarios (Speculative) ----
+    with sub_pa:
+        st.caption(
+            "**Speculative Technical Scenarios Only:** Bull / Base / Bear cones are mechanically derived from "
+            "ATR-14, historical volatility, 60D swing pivots, and capped trend slope—not price guarantees or financial advice."
+        )
+        horizon = st.slider(
+            "Projection Horizon (trading days)",
+            30,
+            90,
+            60,
+            step=15,
+            key=f"{kp}_horizon",
+        )
+        scen = build_pa_scenarios(df_5y, horizon_days=horizon)
+        if not scen:
+            st.info("Not enough historical bars to build scenario cones.")
+        else:
+            lp = scen["last_price"]
+            bull_end = float(scen["bull"][-1])
+            base_end = float(scen["base"][-1])
+            bear_end = float(scen["bear"][-1])
+
+            sc1, sc2, sc3 = st.columns(3)
+            with sc1:
+                render_html(
+                    f"""
+                    <div class="asx-card">
+                        {badge_html("Bull")}
+                        <div style="font-size:1.25rem;font-weight:700;margin-top:4px;">${bull_end:.2f}
+                            <span style="font-size:0.86rem;color:#22c55e;">({(bull_end / lp - 1) * 100:+.1f}%)</span>
+                        </div>
+                        <div class="small-muted">60D High: ${scen['swing_high']:.2f}</div>
+                    </div>
+                    """
+                )
+            with sc2:
+                render_html(
+                    f"""
+                    <div class="asx-card">
+                        {badge_html("Base")}
+                        <div style="font-size:1.25rem;font-weight:700;margin-top:4px;">${base_end:.2f}
+                            <span style="font-size:0.86rem;color:#eab308;">({(base_end / lp - 1) * 100:+.1f}%)</span>
+                        </div>
+                        <div class="small-muted">Daily Vol: {scen['daily_vol_pct']:.2f}%</div>
+                    </div>
+                    """
+                )
+            with sc3:
+                render_html(
+                    f"""
+                    <div class="asx-card">
+                        {badge_html("Bear")}
+                        <div style="font-size:1.25rem;font-weight:700;margin-top:4px;">${bear_end:.2f}
+                            <span style="font-size:0.86rem;color:#ef4444;">({(bear_end / lp - 1) * 100:+.1f}%)</span>
+                        </div>
+                        <div class="small-muted">60D Low: ${scen['swing_low']:.2f}</div>
+                    </div>
+                    """
+                )
+
+            hist_tail = df_5y.tail(90)
+            pa_fig = go.Figure()
+            pa_fig.add_trace(go.Scatter(x=hist_tail.index, y=hist_tail["Close"], name="Close", line=dict(width=2, color="#3b82f6")))
+            pa_fig.add_trace(go.Scatter(x=scen["dates"], y=scen["bull"], name="Bull", line=dict(width=2, dash="dash", color="#22c55e")))
+            pa_fig.add_trace(go.Scatter(x=scen["dates"], y=scen["base"], name="Base", line=dict(width=2, dash="dot", color="#eab308")))
+            pa_fig.add_trace(
+                go.Scatter(
+                    x=scen["dates"],
+                    y=scen["bear"],
+                    name="Bear",
+                    line=dict(width=2, dash="dash", color="#ef4444"),
+                    fill="tonexty",
+                    fillcolor="rgba(239,68,68,0.06)",
+                )
+            )
+            pa_fig.add_hline(y=scen["swing_high"], line_dash="dot", line_color="rgba(34,197,94,0.45)")
+            pa_fig.add_hline(y=scen["swing_low"], line_dash="dot", line_color="rgba(239,68,68,0.45)")
+            pa_fig.update_layout(
+                height=360,
+                margin=dict(l=8, r=8, t=20, b=8),
+                yaxis_title="Price ($ AUD)",
+                legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
+            )
+            st.plotly_chart(pa_fig, use_container_width=True, key=f"{kp}_pa_fig")
+
+
+# ---------------------------------------------------------------------------
+# Header with Live ASX Open/Closed Badge
+# ---------------------------------------------------------------------------
+is_asx_open, asx_lbl, syd_time = get_asx_market_status()
+render_html(
+    f"""
+    <div class="card-header-flex" style="margin-bottom:4px;">
+        <span style="font-size:1.65rem;font-weight:700;">📈 ASX Strategy &amp; Scanner</span>
+        <span>{badge_html(asx_lbl)}<span class="small-muted">{html.escape(syd_time)}</span></span>
+    </div>
+    """
+)
 st.caption("Educational technical scanner using delayed Yahoo Finance & public feed data. Not financial advice.")
 
-tab1, tab2, tab3, tab4 = st.tabs(
-    [
-        "🔍 Watchlist & Hail Marys",
-        "📊 Deep-Dive Ticker Analysis",
-        "💬 Reddit & /biz/ Contenders",
-        "🧪 $1,000 Backtester",
-    ]
-)
+tab1, tab2, tab3, tab4 = st.tabs(["Watchlist", "Deep-Dive", "Social", "Backtest"])
 
 # ===========================================================================
-# TAB 1: WATCHLIST & HAIL MARYS
+# TAB 1: DECLUTTERED WATCHLIST + INLINE EXPANDABLE TICKERS
 # ===========================================================================
 with tab1:
-    top_bar_l, top_bar_r = st.columns([3, 1])
-    with top_bar_l:
+    top_l, top_r = st.columns([3.2, 1])
+    with top_l:
         custom_scan_raw = st.text_input(
-            "Add custom ASX ticker(s) to scan (comma-separated, e.g. FMG, RIO, XRO)",
+            "Add custom ASX ticker(s)",
             value="",
-            placeholder="e.g. FMG, RIO, WES",
-            key="custom_scan_input",
+            placeholder="Add custom tickers (e.g. FMG, RIO, WES)",
+            label_visibility="collapsed",
+            key="tab1_custom_scan",
         )
-    with top_bar_r:
-        st.write("")
-        st.write("")
-        if st.button("🔄 Refresh Market Scan", use_container_width=True):
-            st.cache_data.clear()
+    with top_r:
+        if st.button("🔄 Refresh", use_container_width=True, key="tab1_refresh"):
+            load_batch_data.clear()
+            load_data.clear()
 
     extra_custom = [
         normalize_asx_ticker(x) for x in custom_scan_raw.split(",") if normalize_asx_ticker(x)
     ]
-    scan_universe = list(dict.fromkeys(ALL_TICKERS + extra_custom))
 
+    with st.spinner("Scanning ASX watchlist..."):
+        # Single batched 5y download for ALL_TICKERS (ensures Weekly SMA200 is populated)
+        data_map = dict(load_batch_data(tuple(ALL_TICKERS), period="5y"))
+        # Single-ticker pulls only for user-entered custom symbols not already in batch
+        for ct in extra_custom:
+            if ct not in data_map:
+                cdf = load_data(ct, period="5y")
+                if not cdf.empty:
+                    data_map[ct] = cdf
+
+    scan_universe = list(dict.fromkeys(ALL_TICKERS + extra_custom))
     rows = []
     hail_marys = []
 
-    with st.spinner("Scanning ASX watchlist & computing Daily/Weekly signals..."):
-        for t in scan_universe:
-            df = load_data(t, period="1y")
-            if df.empty or len(df) < 25:
-                continue
-            wdf = resample_weekly(df)
-            d_sig = compute_timeframe_signals(df)
-            w_sig = compute_timeframe_signals(wdf)
+    for t in scan_universe:
+        df = data_map.get(t)
+        if df is None or df.empty or len(df) < 25:
+            continue
+        wdf = resample_weekly(df)
+        d_sig = compute_timeframe_signals(df)
+        w_sig = compute_timeframe_signals(wdf)
 
-            last_close = float(df["Close"].iloc[-1])
-            chg_1m = ((last_close / float(df["Close"].iloc[-21])) - 1.0) * 100.0
-            rsi_now = float(df["RSI"].iloc[-1]) if pd.notna(df["RSI"].iloc[-1]) else np.nan
-            score, sigs = score_hail_mary(df)
+        last_close = float(df["Close"].iloc[-1])
+        chg_1m = ((last_close / float(df["Close"].iloc[-21])) - 1.0) * 100.0
+        rsi_now = float(df["RSI"].iloc[-1]) if pd.notna(df["RSI"].iloc[-1]) else np.nan
+        avg_turn = float(df["AvgTurnover20"].iloc[-1]) if pd.notna(df["AvgTurnover20"].iloc[-1]) else np.nan
+        low_liq = pd.notna(avg_turn) and avg_turn < LOW_LIQ_THRESHOLD_AUD
+        score, sigs = score_hail_mary(df)
 
-            if t in TOP_10:
-                cat = "Top 10"
-            elif t in NEWS_5:
-                cat = "News 5"
-            elif t in EXTRA_SCAN:
-                cat = "Scanner Pool"
-            else:
-                cat = "Custom"
+        if t in TOP_10:
+            cat = "Top 10"
+        elif t in NEWS_5:
+            cat = "News 5"
+        elif t in EXTRA_SCAN:
+            cat = "Scanner Pool"
+        else:
+            cat = "Custom"
 
-            rows.append(
-                {
-                    "Ticker": t.replace(".AX", ""),
-                    "Name": TICKER_NAMES.get(t, t.replace(".AX", "")),
-                    "Group": cat,
-                    "Price ($)": round(last_close, 2),
-                    "1M %": round(chg_1m, 1),
-                    "RSI": round(rsi_now, 1) if pd.notna(rsi_now) else None,
-                    "Daily": d_sig["label"],
-                    "Weekly": w_sig["label"],
-                    "Patterns": ", ".join(sigs) if sigs else "-",
-                }
+        rows.append(
+            {
+                "ticker": t,
+                "short": t.replace(".AX", ""),
+                "name": TICKER_NAMES.get(t, t.replace(".AX", "")),
+                "group": cat,
+                "price": last_close,
+                "chg_1m": chg_1m,
+                "rsi": rsi_now,
+                "turnover": avg_turn,
+                "low_liq": low_liq,
+                "daily": d_sig["label"],
+                "weekly": w_sig["label"],
+                "patterns": sigs,
+                "df_5y": df,
+            }
+        )
+        if score > 0:
+            hail_marys.append(
+                (score, t, last_close, rsi_now, d_sig["label"], w_sig["label"], sigs, avg_turn, low_liq)
             )
-            if score > 0:
-                hail_marys.append((score, t, last_close, rsi_now, d_sig["label"], w_sig["label"], sigs))
 
-    summary_df = pd.DataFrame(rows)
-
-    if summary_df.empty:
-        st.warning("Unable to fetch Yahoo Finance data right now. Try clicking Refresh Market Scan in a moment.")
+    if not rows:
+        st.warning("Unable to fetch Yahoo Finance data right now. Tap Refresh in a moment.")
     else:
-        k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Tickers Scanned", len(summary_df))
-        k2.metric("Hail Mary Setups", len(hail_marys))
-        k3.metric("Bullish Daily", int((summary_df["Daily"] == "Bullish").sum()))
-        k4.metric("Bullish Weekly", int((summary_df["Weekly"] == "Bullish").sum()))
-
-        st.subheader("🚀 Top 3 Hail Mary Setups (Live Pattern Scan)")
+        st.subheader("🚀 Top 3 Hail Mary Setups")
         hail_marys.sort(key=lambda x: (x[0], -(x[3] if pd.notna(x[3]) else 50)), reverse=True)
         if hail_marys:
             hm_cols = st.columns(min(3, len(hail_marys)))
-            for idx, (score, t, price, rsi, d_lbl, w_lbl, sigs) in enumerate(hail_marys[:3]):
+            for idx, (score, t, price, rsi, d_lbl, w_lbl, sigs, avg_turn, low_liq) in enumerate(hail_marys[:3]):
                 with hm_cols[idx]:
-                    rsi_txt = f"{rsi:.1f}" if pd.notna(rsi) else "N/A"
-                    pats = "".join(f'<span class="asx-badge badge-info">{html.escape(s)}</span>' for s in sigs)
-                    st.markdown(
+                    rsi_txt = f"{rsi:.0f}" if pd.notna(rsi) else "-"
+                    pats_txt = " · ".join(sigs)
+                    turn_txt = format_aud_turnover(avg_turn)
+                    liq_badge = badge_html("Low Liq", "badge-warn") if low_liq else ""
+                    render_html(
                         f"""
                         <div class="asx-card">
-                            <div style="font-size:1.1rem;font-weight:700;">{t.replace('.AX', '')} <span class="small-muted">({TICKER_NAMES.get(t, '')})</span></div>
-                            <div style="margin:6px 0;font-size:0.95rem;"><b>${price:.2f}</b> &nbsp;|&nbsp; RSI: <b>{rsi_txt}</b></div>
-                            <div style="margin-bottom:6px;">Daily: {badge_html(d_lbl)} Weekly: {badge_html(w_lbl)}</div>
-                            <div>{pats}</div>
+                            <div class="card-header-flex">
+                                <span style="font-weight:700;font-size:1.0rem;">{html.escape(t.replace('.AX', ''))} — ${price:.2f}</span>
+                                <span class="small-muted">{html.escape(turn_txt)}</span>
+                            </div>
+                            <div class="small-muted" style="margin:3px 0 6px 0;">RSI {rsi_txt} &nbsp;|&nbsp; {html.escape(pats_txt)}</div>
+                            <div>{badge_html(f"D: {d_lbl}")}{badge_html(f"W: {w_lbl}")}{liq_badge}</div>
                         </div>
-                        """,
-                        unsafe_allow_html=True,
+                        """
                     )
         else:
-            st.info("No strong Bollinger squeeze / RSI divergence / Wyckoff accumulation setups triggered today.")
+            st.caption("No strong squeeze, divergence, or accumulation setups triggered today.")
 
-        def style_watchlist(df_sub: pd.DataFrame):
-            def _color_pct(val):
-                if pd.isna(val):
-                    return ""
-                return "color: #22c55e; font-weight: 600;" if val > 0 else ("color: #ef4444; font-weight: 600;" if val < 0 else "")
+        st.caption("Tap any ticker below to expand, then toggle **Load full chart, news & analysis** on demand.")
 
-            def _color_sig(val):
-                if val == "Bullish":
-                    return "color: #22c55e; font-weight: 600;"
-                if val == "Bearish":
-                    return "color: #ef4444; font-weight: 600;"
-                return "color: #eab308; font-weight: 600;"
-
-            def _color_rsi(val):
-                if pd.isna(val):
-                    return ""
-                if val >= 70:
-                    return "color: #ef4444;"
-                if val <= 30:
-                    return "color: #22c55e;"
-                return ""
-
-            styler = df_sub.style
-            styler = _styler_map(styler, _color_pct, subset=["1M %"])
-            styler = _styler_map(styler, _color_rsi, subset=["RSI"])
-            styler = _styler_map(styler, _color_sig, subset=["Daily", "Weekly"])
-            return styler.format({"Price ($)": "${:.2f}", "1M %": "{:+.1f}%", "RSI": "{:.1f}"}, na_rep="-")
-
-        for grp_name, heading in [
+        for grp_key, heading in [
             ("Top 10", "🏆 Top 10 ASX Leaders"),
             ("News 5", "📰 5 News-Cycle Contenders"),
-            ("Scanner Pool", "🎯 Extra Scanner Pool"),
+            ("Scanner Pool", "🎯 Scanner Pool"),
             ("Custom", "✨ Custom Tickers"),
         ]:
-            sub_df = summary_df[summary_df["Group"] == grp_name].drop(columns=["Group"])
-            if not sub_df.empty:
-                st.subheader(heading)
-                st.dataframe(style_watchlist(sub_df), use_container_width=True, hide_index=True)
+            grp_rows = [r for r in rows if r["group"] == grp_key]
+            if not grp_rows:
+                continue
+            st.subheader(heading)
+            for r in grp_rows:
+                rsi_lbl = f"{r['rsi']:.0f}" if pd.notna(r["rsi"]) else "-"
+                turn_lbl = format_aud_turnover(r["turnover"])
+                liq_tag = " · ⚠️ Low Liq" if r["low_liq"] else ""
+                pat_tag = f" · ⚡ {', '.join(r['patterns'])}" if r["patterns"] else ""
+                exp_label = (
+                    f"{r['short']} — ${r['price']:.2f} | 1M: {r['chg_1m']:+.1f}% | "
+                    f"RSI: {rsi_lbl} | {turn_lbl}{liq_tag} | D: {r['daily']} · W: {r['weekly']}{pat_tag}"
+                )
+                with st.expander(exp_label, expanded=False):
+                    safe_tk = re.sub(r"[^A-Za-z0-9_]", "_", r["ticker"])
+                    load_full = st.toggle(
+                        "Load full chart, news & analysis",
+                        value=False,
+                        key=f"tab1_load_{safe_tk}",
+                    )
+                    if load_full:
+                        render_ticker_deep_dive(r["ticker"], key_prefix="tab1_exp", prefetched_5y=r["df_5y"])
+                    else:
+                        st.caption(
+                            f"{r['name']} ({to_tradingview_symbol(r['ticker'])}) · 20D Avg Turnover: {turn_lbl} — "
+                            f"toggle on above to load TradingView chart, ASX announcements, headlines, and PA scenarios."
+                        )
 
 # ===========================================================================
-# TAB 2: DEEP-DIVE TICKER ANALYSIS
+# TAB 2: DEDICATED DEEP-DIVE TICKER ANALYSIS
 # ===========================================================================
 with tab2:
-    f1, f2, f3 = st.columns([1.2, 2.0, 1.5])
-    group_filter = f1.selectbox("Group Filter", ["All Watchlist", "Top 10", "News 5", "Scanner Pool"])
+    f1, f2, f3 = st.columns([1.1, 2.0, 1.4])
+    group_filter = f1.selectbox("Group", ["All Watchlist", "Top 10", "News 5", "Scanner Pool"], key="tab2_group")
     if group_filter == "Top 10":
         pool = TOP_10
     elif group_filter == "News 5":
@@ -892,369 +1440,22 @@ with tab2:
         "Select ASX Ticker",
         pool,
         format_func=lambda x: f"{x.replace('.AX', '')} — {TICKER_NAMES.get(x, x)}",
+        key="tab2_select",
     )
-    custom_dd = f3.text_input("Or type any custom .AX ticker", value="", placeholder="e.g. FMG or RIO.AX")
+    custom_dd = f3.text_input("Custom .AX ticker", value="", placeholder="e.g. FMG or RIO.AX", key="tab2_custom")
     active_ticker = normalize_asx_ticker(custom_dd) if custom_dd.strip() else selected_dropdown
 
-    st.markdown(
-        f"### {active_ticker.replace('.AX', '')} — {TICKER_NAMES.get(active_ticker, active_ticker)} "
-        f"<span class='small-muted'>({to_tradingview_symbol(active_ticker)})</span>",
-        unsafe_allow_html=True,
+    active_short = active_ticker.replace(".AX", "")
+    active_name = TICKER_NAMES.get(active_ticker, active_ticker)
+    render_html(
+        f"""
+        <div style="font-size:1.25rem;font-weight:700;margin:6px 0 10px 0;">
+            {html.escape(active_short)} — {html.escape(active_name)}
+            <span class="small-muted">({html.escape(to_tradingview_symbol(active_ticker))})</span>
+        </div>
+        """
     )
-
-    sub_chart, sub_news, sub_hist, sub_pa = st.tabs(
-        [
-            "🕯️ Chart & Daily/Weekly Signals",
-            "🗞️ News & Recent Intel",
-            "📅 Historical Trends",
-            "🔮 Future PA Scenarios (Speculative)",
-        ]
-    )
-
-    df_5y = load_data(active_ticker, period="5y")
-    if df_5y.empty:
-        st.error(f"Could not load market data for `{active_ticker}`. Check the ticker symbol and try again.")
-    else:
-        df_weekly_5y = resample_weekly(df_5y)
-        daily_sig = compute_timeframe_signals(df_5y)
-        weekly_sig = compute_timeframe_signals(df_weekly_5y)
-
-        # ---- Sub-Tab 2.1: Chart & Daily/Weekly Signals ----
-        with sub_chart:
-            ctrl1, ctrl2 = st.columns([2.2, 1.2])
-            chart_engine = ctrl1.radio(
-                "Chart View",
-                ["TradingView Live Chart", "Python Technical Chart (Signals)"],
-                horizontal=True,
-            )
-            candle_freq = ctrl2.radio("Candle Interval", ["Daily", "Weekly"], horizontal=True)
-
-            if chart_engine == "TradingView Live Chart":
-                tv_interval = "D" if candle_freq == "Daily" else "W"
-                render_tradingview_widget(active_ticker, interval=tv_interval, height=530)
-                st.caption(
-                    f"Showing TradingView Advanced Chart for **{to_tradingview_symbol(active_ticker)}** "
-                    f"(SMA, RSI, MACD & Volume preloaded). If TradingView delays or restricts a small-cap ASX ticker, "
-                    f"switch to **Python Technical Chart (Signals)** above for instant Yahoo Finance candlesticks."
-                )
-            else:
-                c_tf, c_bb = st.columns([1.5, 1.5])
-                tf_choice = c_tf.selectbox("Chart Timeframe", ["3mo", "6mo", "1y", "3y", "5y"], index=2)
-                show_bb = c_bb.checkbox("Show Bollinger Bands", value=True)
-
-                tf_days = {"3mo": 65, "6mo": 130, "1y": 252, "3y": 756, "5y": 1260}[tf_choice]
-                plot_src = df_5y.tail(tf_days) if candle_freq == "Daily" else df_weekly_5y.tail(max(13, tf_days // 5))
-
-                fig = make_subplots(
-                    rows=2,
-                    cols=1,
-                    shared_xaxes=True,
-                    vertical_spacing=0.04,
-                    row_heights=[0.75, 0.25],
-                )
-                fig.add_trace(
-                    go.Candlestick(
-                        x=plot_src.index,
-                        open=plot_src["Open"],
-                        high=plot_src["High"],
-                        low=plot_src["Low"],
-                        close=plot_src["Close"],
-                        name=active_ticker,
-                    ),
-                    row=1,
-                    col=1,
-                )
-                for col_name, color in [("SMA20", "#3b82f6"), ("SMA50", "#f59e0b"), ("SMA200", "#a855f7")]:
-                    if col_name in plot_src.columns and plot_src[col_name].notna().any():
-                        fig.add_trace(
-                            go.Scatter(
-                                x=plot_src.index,
-                                y=plot_src[col_name],
-                                name=col_name,
-                                line=dict(width=1.5, color=color),
-                            ),
-                            row=1,
-                            col=1,
-                        )
-                if show_bb and "BB_Upper" in plot_src.columns:
-                    fig.add_trace(
-                        go.Scatter(
-                            x=plot_src.index,
-                            y=plot_src["BB_Upper"],
-                            name="BB Upper",
-                            line=dict(width=1, dash="dot", color="rgba(148,163,184,0.7)"),
-                        ),
-                        row=1,
-                        col=1,
-                    )
-                    fig.add_trace(
-                        go.Scatter(
-                            x=plot_src.index,
-                            y=plot_src["BB_Lower"],
-                            name="BB Lower",
-                            line=dict(width=1, dash="dot", color="rgba(148,163,184,0.7)"),
-                            fill="tonexty",
-                            fillcolor="rgba(148,163,184,0.08)",
-                        ),
-                        row=1,
-                        col=1,
-                    )
-
-                vol_colors = np.where(
-                    plot_src["Close"] >= plot_src["Open"],
-                    "rgba(34,197,94,0.55)",
-                    "rgba(239,68,68,0.55)",
-                )
-                fig.add_trace(
-                    go.Bar(x=plot_src.index, y=plot_src["Volume"], name="Volume", marker_color=vol_colors),
-                    row=2,
-                    col=1,
-                )
-                fig.update_layout(
-                    height=520,
-                    xaxis_rangeslider_visible=False,
-                    margin=dict(l=10, r=10, t=25, b=10),
-                    legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
-                    yaxis_title="Price ($ AUD)",
-                    yaxis2_title="Vol",
-                )
-                st.plotly_chart(fig, use_container_width=True)
-
-            st.markdown("#### Daily vs. Weekly Technical Signal Dashboard")
-            d_col, w_col = st.columns(2)
-            for col_box, title_tf, sig in [(d_col, "Daily Timeframe", daily_sig), (w_col, "Weekly Timeframe", weekly_sig)]:
-                with col_box:
-                    sma20_s = f"${sig['sma20']:.2f}" if pd.notna(sig["sma20"]) else "N/A"
-                    sma50_s = f"${sig['sma50']:.2f}" if pd.notna(sig["sma50"]) else "N/A"
-                    sma200_s = f"${sig['sma200']:.2f}" if pd.notna(sig["sma200"]) else "N/A"
-                    rsi_s = f"{sig['rsi']:.1f}" if pd.notna(sig["rsi"]) else "N/A"
-                    macd_s = f"{sig['macd']:.3f} / {sig['macd_sig']:.3f}" if pd.notna(sig["macd"]) else "N/A"
-                    reasons_html = " · ".join(html.escape(r) for r in sig["reasons"][:5])
-                    st.markdown(
-                        f"""
-                        <div class="asx-card">
-                            <div style="display:flex;justify-content:space-between;align-items:center;">
-                                <span style="font-size:1.05rem;font-weight:700;">{title_tf}</span>
-                                <span>{badge_html(sig['label'])}</span>
-                            </div>
-                            <div style="margin-top:8px;font-size:0.9rem;">
-                                <b>SMAs (20 / 50 / 200):</b> {sma20_s} / {sma50_s} / {sma200_s}<br/>
-                                <b>RSI-14:</b> {rsi_s} &nbsp;|&nbsp; <b>MACD / Sig:</b> {macd_s}<br/>
-                                <b>Bollinger:</b> {html.escape(sig['bb_pos'])} &nbsp;|&nbsp; <b>OBV Trend:</b> {html.escape(sig['obv_trend'])}
-                            </div>
-                            <div class="small-muted" style="margin-top:6px;">{reasons_html}</div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-
-        # ---- Sub-Tab 2.2: News & Recent Intel ----
-        with sub_news:
-            with st.spinner(f"Fetching recent headlines for {active_ticker}..."):
-                news_items = fetch_ticker_news(active_ticker)
-            if news_items:
-                st.caption("Prioritising Australian & major financial outlets (AFR, ABC, Reuters, Bloomberg, SMH, Market Index, Yahoo Finance, Guardian).")
-                for item in news_items:
-                    date_str = f" · {item['date']}" if item["date"] else ""
-                    st.markdown(
-                        f"""
-                        <div class="asx-card">
-                            <span class="asx-badge badge-src">{html.escape(item['source'])}</span>
-                            <span class="small-muted">{html.escape(date_str)}</span>
-                            <div style="margin-top:6px;font-size:1.0rem;font-weight:600;">
-                                <a href="{html.escape(item['link'])}" target="_blank" rel="noopener noreferrer">{html.escape(item['title'])}</a>
-                            </div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-            else:
-                short = active_ticker.replace(".AX", "")
-                st.info(
-                    f"No live headlines returned right now. Browse directly on "
-                    f"[Google News AU](https://news.google.com/search?q={short}+ASX&hl=en-AU&gl=AU&ceid=AU:en) or "
-                    f"[Market Index](https://www.marketindex.com.au/asx/{short.lower()})."
-                )
-
-        # ---- Sub-Tab 2.3: Historical Trends ----
-        with sub_hist:
-            close_s = df_5y["Close"]
-            last_px = float(close_s.iloc[-1])
-
-            def _ret_over(days: int):
-                if len(close_s) <= days:
-                    return np.nan
-                return (last_px / float(close_s.iloc[-1 - days]) - 1.0) * 100.0
-
-            ytd_slice = close_s[close_s.index.year == close_s.index[-1].year]
-            ytd_ret = (last_px / float(ytd_slice.iloc[0]) - 1.0) * 100.0 if len(ytd_slice) > 1 else np.nan
-
-            perf_df = pd.DataFrame(
-                [
-                    {
-                        "1W": _ret_over(5),
-                        "1M": _ret_over(21),
-                        "3M": _ret_over(63),
-                        "6M": _ret_over(126),
-                        "1Y": _ret_over(252),
-                        "YTD": ytd_ret,
-                    }
-                ]
-            )
-            st.markdown("#### Trailing Performance (%)")
-            perf_styler = _styler_map(
-                perf_df.style,
-                lambda v: "color:#22c55e;font-weight:600;" if pd.notna(v) and v > 0 else ("color:#ef4444;font-weight:600;" if pd.notna(v) and v < 0 else ""),
-            )
-            st.dataframe(perf_styler.format("{:+.1f}%", na_rep="-"), use_container_width=True, hide_index=True)
-
-            df_1y = df_5y.tail(252)
-            hi_52 = float(df_1y["High"].max())
-            lo_52 = float(df_1y["Low"].min())
-            pos_52 = float(np.clip(((last_px - lo_52) / (hi_52 - lo_52) * 100.0) if hi_52 > lo_52 else 50.0, 0.0, 100.0))
-
-            rets_1y = df_1y["Close"].pct_change().dropna()
-            ann_vol = float(rets_1y.std() * np.sqrt(252) * 100.0) if not rets_1y.empty else np.nan
-            max_dd_1y = float(((df_1y["Close"] / df_1y["Close"].cummax()) - 1.0).min() * 100.0)
-            avg_vol_20 = float(df_1y["Volume"].tail(20).mean())
-            cur_vol = float(df_1y["Volume"].iloc[-1])
-            vol_ratio = (cur_vol / avg_vol_20) if avg_vol_20 > 0 else np.nan
-
-            st.markdown("#### 52-Week Price Range")
-            st.markdown(
-                f"""
-                <div class="asx-card">
-                    <div style="display:flex;justify-content:space-between;font-size:0.9rem;">
-                        <span>52W Low: <b>${lo_52:.2f}</b></span>
-                        <span>Current: <b>${last_px:.2f}</b> ({pos_52:.0f}% of range)</span>
-                        <span>52W High: <b>${hi_52:.2f}</b></span>
-                    </div>
-                    <div class="range-bar-bg">
-                        <div class="range-bar-fill" style="width:100%;"></div>
-                        <div class="range-marker" style="left:{pos_52:.1f}%;"></div>
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-            r1, r2, r3 = st.columns(3)
-            r1.metric("Annualised Volatility (1Y)", f"{ann_vol:.1f}%" if pd.notna(ann_vol) else "N/A")
-            r2.metric("Max Drawdown (1Y)", f"{max_dd_1y:.1f}%")
-            r3.metric(
-                "Volume vs 20D Avg",
-                f"{cur_vol:,.0f}",
-                f"{vol_ratio:.2f}x avg" if pd.notna(vol_ratio) else None,
-            )
-
-            try:
-                monthly = df_5y["Close"].resample("ME").last().pct_change().dropna().tail(18) * 100.0
-            except ValueError:
-                monthly = df_5y["Close"].resample("M").last().pct_change().dropna().tail(18) * 100.0
-
-            if not monthly.empty:
-                st.markdown("#### Monthly Returns (Last 18 Months)")
-                m_colors = ["#22c55e" if v >= 0 else "#ef4444" for v in monthly.values]
-                m_fig = go.Figure(
-                    go.Bar(
-                        x=[d.strftime("%b %Y") for d in monthly.index],
-                        y=monthly.values,
-                        marker_color=m_colors,
-                        text=[f"{v:+.1f}%" for v in monthly.values],
-                        textposition="outside",
-                    )
-                )
-                m_fig.update_layout(height=320, margin=dict(l=10, r=10, t=20, b=10), yaxis_title="Return (%)")
-                st.plotly_chart(m_fig, use_container_width=True)
-
-        # ---- Sub-Tab 2.4: Future PA Scenarios (Speculative) ----
-        with sub_pa:
-            st.warning(
-                "**Speculative Technical Scenarios Only:** Projected Bull / Base / Bear zones are derived mechanically "
-                "from historical volatility (ATR-14 & daily return standard deviation), recent 60-day swing pivots, and "
-                "trend slope. They are **not** price forecasts, guarantees, or financial advice."
-            )
-            horizon = st.slider("Projection Horizon (trading days)", 30, 90, 60, step=15)
-            scen = build_pa_scenarios(df_5y, horizon_days=horizon)
-            if not scen:
-                st.info("Not enough historical bars to build scenario cones for this ticker.")
-            else:
-                lp = scen["last_price"]
-                bull_end = float(scen["bull"][-1])
-                base_end = float(scen["base"][-1])
-                bear_end = float(scen["bear"][-1])
-
-                sc1, sc2, sc3 = st.columns(3)
-                with sc1:
-                    st.markdown(
-                        f"""
-                        <div class="asx-card">
-                            {badge_html("Bull Scenario")}
-                            <div style="font-size:1.35rem;font-weight:700;margin-top:6px;">${bull_end:.2f}
-                                <span style="font-size:0.9rem;color:#22c55e;">({(bull_end/lp - 1)*100:+.1f}%)</span>
-                            </div>
-                            <div class="small-muted" style="margin-top:4px;">Upside volatility expansion above recent resistance (${scen['swing_high']:.2f}).</div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-                with sc2:
-                    st.markdown(
-                        f"""
-                        <div class="asx-card">
-                            {badge_html("Base Scenario")}
-                            <div style="font-size:1.35rem;font-weight:700;margin-top:6px;">${base_end:.2f}
-                                <span style="font-size:0.9rem;color:#eab308;">({(base_end/lp - 1)*100:+.1f}%)</span>
-                            </div>
-                            <div class="small-muted" style="margin-top:4px;">Continuation along capped 20D/60D trend slope (Daily Vol: {scen['daily_vol_pct']:.2f}%).</div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-                with sc3:
-                    st.markdown(
-                        f"""
-                        <div class="asx-card">
-                            {badge_html("Bear Scenario")}
-                            <div style="font-size:1.35rem;font-weight:700;margin-top:6px;">${bear_end:.2f}
-                                <span style="font-size:0.9rem;color:#ef4444;">({(bear_end/lp - 1)*100:+.1f}%)</span>
-                            </div>
-                            <div class="small-muted" style="margin-top:4px;">Downside volatility drawdown toward/below swing support (${scen['swing_low']:.2f}).</div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-
-                hist_tail = df_5y.tail(90)
-                pa_fig = go.Figure()
-                pa_fig.add_trace(
-                    go.Scatter(x=hist_tail.index, y=hist_tail["Close"], name="Historical Close", line=dict(width=2, color="#3b82f6"))
-                )
-                pa_fig.add_trace(
-                    go.Scatter(x=scen["dates"], y=scen["bull"], name="Bull Zone", line=dict(width=2, dash="dash", color="#22c55e"))
-                )
-                pa_fig.add_trace(
-                    go.Scatter(x=scen["dates"], y=scen["base"], name="Base Path", line=dict(width=2, dash="dot", color="#eab308"))
-                )
-                pa_fig.add_trace(
-                    go.Scatter(
-                        x=scen["dates"],
-                        y=scen["bear"],
-                        name="Bear Zone",
-                        line=dict(width=2, dash="dash", color="#ef4444"),
-                        fill="tonexty",
-                        fillcolor="rgba(239,68,68,0.06)",
-                    )
-                )
-                pa_fig.add_hline(y=scen["swing_high"], line_dash="dot", line_color="rgba(34,197,94,0.5)", annotation_text="60D High")
-                pa_fig.add_hline(y=scen["swing_low"], line_dash="dot", line_color="rgba(239,68,68,0.5)", annotation_text="60D Low")
-                pa_fig.update_layout(
-                    height=400,
-                    margin=dict(l=10, r=10, t=25, b=10),
-                    yaxis_title="Price ($ AUD)",
-                    legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
-                )
-                st.plotly_chart(pa_fig, use_container_width=True)
+    render_ticker_deep_dive(active_ticker, key_prefix="tab2_main", prefetched_5y=data_map.get(active_ticker))
 
 # ===========================================================================
 # TAB 3: REDDIT & /biz/ CONTENDERS
@@ -1265,7 +1466,7 @@ with tab3:
         "frequently wrong or promotional. Use strictly for awareness—never as financial advice."
     )
 
-    if st.button("🔄 Refresh Social Feeds"):
+    if st.button("🔄 Refresh Social Feeds", key="tab3_refresh"):
         fetch_reddit_subreddit.clear()
         fetch_4chan_biz.clear()
 
@@ -1290,34 +1491,37 @@ with tab3:
             ticker_counts[tk] += 1
 
     if ticker_counts:
-        st.subheader("🔥 Most Mentioned Tickers Across Live Feeds")
+        st.subheader("🔥 Most Mentioned Tickers")
         top_mentions = ticker_counts.most_common(12)
         chips_html = "".join(
             f'<span class="asx-badge badge-info">${html.escape(tk)} ({cnt})</span>' for tk, cnt in top_mentions
         )
-        st.markdown(f'<div class="asx-card">{chips_html}</div>', unsafe_allow_html=True)
+        render_html(f'<div class="asx-card">{chips_html}</div>')
 
+    # Cap fallback cards at max 2 columns per row for clean mobile/desktop readability
     if feed_warnings:
-        st.caption("Some public feeds rate-limit cloud IPs—use the direct links below to browse them anytime:")
-        fb_cols = st.columns(len(feed_warnings))
-        for idx, (name, url, msg) in enumerate(feed_warnings):
-            with fb_cols[idx]:
-                st.markdown(
-                    f"""
-                    <div class="asx-card">
-                        <span class="asx-badge badge-src">{html.escape(name)}</span>
-                        <div class="small-muted" style="margin:6px 0;">{html.escape(msg)}</div>
-                        <a href="{html.escape(url)}" target="_blank" rel="noopener noreferrer">Open {html.escape(name)} ↗</a>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
+        st.caption("Some public feeds rate-limit cloud IPs—use the direct links below:")
+        for start in range(0, len(feed_warnings), 2):
+            row_items = feed_warnings[start:start + 2]
+            fb_cols = st.columns(len(row_items))
+            for col_box, (name, url, msg) in zip(fb_cols, row_items):
+                with col_box:
+                    render_html(
+                        f"""
+                        <div class="asx-card">
+                            <span class="asx-badge badge-src">{html.escape(name)}</span>
+                            <div class="small-muted" style="margin:5px 0;">{html.escape(msg)}</div>
+                            <a href="{html.escape(url)}" target="_blank" rel="noopener noreferrer">Open {html.escape(name)} ↗</a>
+                        </div>
+                        """
+                    )
 
     if all_posts:
         src_filter = st.multiselect(
             "Filter Sources",
             ["r/ASX_Bets", "r/AusFinance", "r/investing", "/biz/"],
             default=["r/ASX_Bets", "r/AusFinance", "r/investing", "/biz/"],
+            key="tab3_src_filter",
         )
         filtered = [p for p in all_posts if p["source"] in src_filter]
         st.subheader(f"🗣️ Live Threads ({len(filtered)})")
@@ -1332,19 +1536,19 @@ with tab3:
                 meta_parts.append(f"💬 {p['comments']}")
             meta_str = " · ".join(meta_parts)
             snippet_html = f'<div class="small-muted" style="margin-top:4px;">{html.escape(p["snippet"])}</div>' if p.get("snippet") else ""
-            st.markdown(
+            render_html(
                 f"""
                 <div class="asx-card">
-                    <span class="asx-badge badge-src">{html.escape(p['source'])}</span>
-                    {tk_badges}
-                    <span class="small-muted" style="float:right;">{html.escape(meta_str)}</span>
-                    <div style="margin-top:6px;font-size:0.98rem;font-weight:600;">
+                    <div class="card-header-flex">
+                        <div><span class="asx-badge badge-src">{html.escape(p['source'])}</span>{tk_badges}</div>
+                        <span class="small-muted">{html.escape(meta_str)}</span>
+                    </div>
+                    <div style="margin-top:5px;font-size:0.96rem;font-weight:600;">
                         <a href="{html.escape(p['url'])}" target="_blank" rel="noopener noreferrer">{html.escape(p['title'])}</a>
                     </div>
                     {snippet_html}
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
     elif not feed_warnings:
         st.info("No finance threads found in the current snapshot. Try refreshing in a moment.")
@@ -1353,7 +1557,7 @@ with tab3:
 # TAB 4: $1,000 BACKTESTER
 # ===========================================================================
 with tab4:
-    st.subheader("Test a $1,000 SMA Crossover Strategy vs. Buy & Hold VAS.AX")
+    st.subheader("Test a $1,000 SMA Strategy vs. Buy & Hold VAS.AX")
     b1, b2, b3 = st.columns([2, 1.5, 1])
     bt_select = b1.selectbox("Select ASX Stock", ALL_TICKERS, index=0, key="bt_ticker")
     bt_custom = b2.text_input("Or custom .AX ticker", value="", placeholder="e.g. FMG", key="bt_custom")
@@ -1361,13 +1565,13 @@ with tab4:
     bt_ticker = normalize_asx_ticker(bt_custom) if bt_custom.strip() else bt_select
 
     c1, c2, c3, c4 = st.columns(4)
-    sma_fast = c1.slider("Fast MA (days)", 5, 50, 20)
-    sma_slow = c2.slider("Slow MA (days)", 20, 200, 50)
-    stop_pct = c3.slider("Stop-Loss %", 1, 15, 5) / 100.0
-    brokerage = c4.slider("Brokerage / trade ($ AUD)", 0.0, 10.0, 3.0, 0.5)
+    sma_fast = c1.slider("Fast MA (days)", 5, 50, 20, key="bt_fast")
+    sma_slow = c2.slider("Slow MA (days)", 20, 200, 50, key="bt_slow")
+    stop_pct = c3.slider("Stop-Loss %", 1, 15, 5, key="bt_stop") / 100.0
+    brokerage = c4.slider("Brokerage / trade ($)", 0.0, 10.0, 3.0, 0.5, key="bt_brok")
 
     if sma_fast >= sma_slow:
-        st.warning("Fast MA should be smaller than Slow MA for a standard crossover strategy.")
+        st.warning("Fast MA must be smaller than Slow MA for a valid crossover backtest.")
     else:
         stock = load_data(bt_ticker, period=period)
         bench = load_data("VAS.AX", period=period)
@@ -1450,9 +1654,9 @@ with tab4:
                     )
                 )
                 bt_fig.update_layout(
-                    height=380,
-                    margin=dict(l=10, r=10, t=25, b=10),
+                    height=360,
+                    margin=dict(l=8, r=8, t=20, b=8),
                     yaxis_title="Portfolio Value ($ AUD)",
                     legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
                 )
-                st.plotly_chart(bt_fig, use_container_width=True)
+                st.plotly_chart(bt_fig, use_container_width=True, key="bt_equity_fig")
